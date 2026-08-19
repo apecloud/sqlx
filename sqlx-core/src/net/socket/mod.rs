@@ -7,10 +7,12 @@ use std::task::{ready, Context, Poll};
 use bytes::BufMut;
 
 pub use buffered::{BufferedSocket, WriteBuffer};
+pub use tcp_keepalive::TcpKeepalive;
 
 use crate::io::ReadBuf;
 
 mod buffered;
+mod tcp_keepalive;
 
 pub trait Socket: Send + Sync + Unpin + 'static {
     fn try_read(&mut self, buf: &mut dyn ReadBuf) -> io::Result<usize>;
@@ -189,6 +191,18 @@ pub async fn connect_tcp<Ws: WithSocket>(
     port: u16,
     with_socket: Ws,
 ) -> crate::Result<Ws::Output> {
+    connect_tcp_with_keepalive(host, port, with_socket, None).await
+}
+
+/// Opens a TCP socket and optionally enables TCP keepalive before handing the socket to the
+/// database protocol implementation.
+#[doc(hidden)]
+pub async fn connect_tcp_with_keepalive<Ws: WithSocket>(
+    host: &str,
+    port: u16,
+    with_socket: Ws,
+    keepalive: Option<&TcpKeepalive>,
+) -> crate::Result<Ws::Output> {
     // IPv6 addresses in URLs will be wrapped in brackets and the `url` crate doesn't trim those.
     let host = host.trim_matches(&['[', ']'][..]);
 
@@ -198,6 +212,7 @@ pub async fn connect_tcp<Ws: WithSocket>(
 
         let stream = TcpStream::connect((host, port)).await?;
         stream.set_nodelay(true)?;
+        set_tcp_keepalive(&stream, keepalive)?;
 
         return Ok(with_socket.with_socket(stream).await);
     }
@@ -216,6 +231,7 @@ pub async fn connect_tcp<Ws: WithSocket>(
                 .await
                 .and_then(|s| {
                     s.get_ref().set_nodelay(true)?;
+                    set_tcp_keepalive(&s, keepalive)?;
                     Ok(s)
                 });
             match stream {
@@ -238,7 +254,84 @@ pub async fn connect_tcp<Ws: WithSocket>(
 
     #[cfg(not(feature = "_rt-async-std"))]
     {
-        crate::rt::missing_rt((host, port, with_socket))
+        crate::rt::missing_rt((host, port, with_socket, keepalive))
+    }
+}
+
+#[cfg(all(
+    any(feature = "_rt-tokio", feature = "_rt-async-std", test),
+    unix,
+    not(target_os = "redox")
+))]
+fn set_tcp_keepalive<S: std::os::fd::AsFd>(
+    stream: &S,
+    keepalive: Option<&TcpKeepalive>,
+) -> io::Result<()> {
+    let Some(keepalive) = keepalive else {
+        return Ok(());
+    };
+
+    let socket = socket2::SockRef::from(stream);
+    socket.set_tcp_keepalive(&keepalive.to_socket2())?;
+
+    Ok(())
+}
+
+#[cfg(all(any(feature = "_rt-tokio", feature = "_rt-async-std", test), windows))]
+fn set_tcp_keepalive<S: std::os::windows::io::AsSocket>(
+    stream: &S,
+    keepalive: Option<&TcpKeepalive>,
+) -> io::Result<()> {
+    let Some(keepalive) = keepalive else {
+        return Ok(());
+    };
+
+    let socket = socket2::SockRef::from(stream);
+    socket.set_tcp_keepalive(&keepalive.to_socket2())?;
+
+    Ok(())
+}
+
+#[cfg(all(
+    any(feature = "_rt-tokio", feature = "_rt-async-std", test),
+    not(any(all(unix, not(target_os = "redox")), windows))
+))]
+fn set_tcp_keepalive<S>(_stream: &S, keepalive: Option<&TcpKeepalive>) -> io::Result<()> {
+    if keepalive.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TCP keepalive is not supported on this platform",
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(all(test, any(all(unix, not(target_os = "redox")), windows)))]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    #[test]
+    fn tcp_keepalive_is_only_enabled_when_configured() -> crate::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        let _server = listener.accept()?.0;
+        let socket = socket2::SockRef::from(&client);
+        let initial = socket.keepalive()?;
+
+        set_tcp_keepalive(&client, None)?;
+        assert_eq!(socket.keepalive()?, initial);
+
+        let keepalive = TcpKeepalive::new()
+            .with_idle(Duration::from_secs(30))
+            .with_interval(Duration::from_secs(10))
+            .with_retries(3);
+        set_tcp_keepalive(&client, Some(&keepalive))?;
+        assert!(socket.keepalive()?);
+
+        Ok(())
     }
 }
 

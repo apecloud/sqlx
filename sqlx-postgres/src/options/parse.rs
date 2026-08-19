@@ -1,13 +1,17 @@
 use crate::error::Error;
 use crate::{PgConnectOptions, PgSslMode};
+use sqlx_core::net::TcpKeepalive;
 use sqlx_core::percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use sqlx_core::Url;
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::time::Duration;
 
 impl PgConnectOptions {
     pub(crate) fn parse_from_url(url: &Url) -> Result<Self, Error> {
         let mut options = Self::new_without_pgpass();
+        let mut keepalives = None;
+        let mut tcp_keepalive = None::<TcpKeepalive>;
 
         if let Some(host) = url.host_str() {
             let host_decoded = percent_decode_str(host);
@@ -89,6 +93,32 @@ impl PgConnectOptions {
 
                 "application_name" => options = options.application_name(&value),
 
+                "keepalives" => match &*value {
+                    "0" => keepalives = Some(false),
+                    "1" => keepalives = Some(true),
+                    _ => {
+                        return Err(Error::config(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "keepalives must be 0 or 1",
+                        )))
+                    }
+                },
+
+                "keepalives_idle" => {
+                    let idle = Duration::from_secs(value.parse().map_err(Error::config)?);
+                    tcp_keepalive = Some(tcp_keepalive.unwrap_or_default().with_idle(idle));
+                }
+
+                "keepalives_interval" => {
+                    let interval = Duration::from_secs(value.parse().map_err(Error::config)?);
+                    tcp_keepalive = Some(tcp_keepalive.unwrap_or_default().with_interval(interval));
+                }
+
+                "keepalives_count" => {
+                    let retries = value.parse().map_err(Error::config)?;
+                    tcp_keepalive = Some(tcp_keepalive.unwrap_or_default().with_retries(retries));
+                }
+
                 "options" => {
                     if let Some(options) = options.options.as_mut() {
                         options.push(' ');
@@ -107,6 +137,12 @@ impl PgConnectOptions {
                 _ => tracing::warn!(%key, %value, "ignoring unrecognized connect parameter"),
             }
         }
+
+        options.tcp_keepalive = match keepalives {
+            Some(false) => None,
+            Some(true) => Some(tcp_keepalive.unwrap_or_default()),
+            None => tcp_keepalive,
+        };
 
         let options = options.apply_pgpass();
 
@@ -165,6 +201,25 @@ impl PgConnectOptions {
             "statement-cache-capacity",
             &self.statement_cache_capacity.to_string(),
         );
+
+        if let Some(keepalive) = self.tcp_keepalive {
+            url.query_pairs_mut().append_pair("keepalives", "1");
+
+            if let Some(idle) = keepalive.idle() {
+                url.query_pairs_mut()
+                    .append_pair("keepalives_idle", &idle.as_secs().to_string());
+            }
+
+            if let Some(interval) = keepalive.interval() {
+                url.query_pairs_mut()
+                    .append_pair("keepalives_interval", &interval.as_secs().to_string());
+            }
+
+            if let Some(retries) = keepalive.retries() {
+                url.query_pairs_mut()
+                    .append_pair("keepalives_count", &retries.to_string());
+            }
+        }
 
         url
     }
@@ -248,6 +303,53 @@ fn it_parses_application_name_correctly_from_parameter() {
     let opts = PgConnectOptions::from_str(url).unwrap();
 
     assert_eq!(Some("some_name"), opts.application_name.as_deref());
+}
+
+#[test]
+fn it_parses_libpq_keepalive_parameters() {
+    let opts = PgConnectOptions::from_str(
+        "postgres://localhost/db?keepalives=1&keepalives_idle=30&keepalives_interval=10&keepalives_count=3",
+    )
+    .unwrap();
+    let keepalive = opts
+        .get_tcp_keepalive()
+        .expect("keepalive should be enabled");
+
+    assert_eq!(keepalive.idle(), Some(Duration::from_secs(30)));
+    assert_eq!(keepalive.interval(), Some(Duration::from_secs(10)));
+    assert_eq!(keepalive.retries(), Some(3));
+}
+
+#[test]
+fn keepalive_is_disabled_by_default_and_can_be_disabled_explicitly() {
+    let opts = PgConnectOptions::from_str("postgres://localhost/db").unwrap();
+    assert!(opts.get_tcp_keepalive().is_none());
+
+    for url in [
+        "postgres://localhost/db?keepalives_idle=30&keepalives=0",
+        "postgres://localhost/db?keepalives=0&keepalives_idle=30",
+    ] {
+        let opts = PgConnectOptions::from_str(url).unwrap();
+        assert!(opts.get_tcp_keepalive().is_none(), "{url}");
+    }
+}
+
+#[test]
+fn zero_keepalive_parameters_use_os_defaults() {
+    let opts = PgConnectOptions::from_str(
+        "postgres://localhost/db?keepalives_idle=0&keepalives_interval=0&keepalives_count=0",
+    )
+    .unwrap();
+
+    assert_eq!(
+        opts.get_tcp_keepalive(),
+        Some(&sqlx_core::net::TcpKeepalive::new())
+    );
+}
+
+#[test]
+fn invalid_keepalives_value_is_rejected() {
+    assert!(PgConnectOptions::from_str("postgres://localhost/db?keepalives=yes").is_err());
 }
 
 #[test]

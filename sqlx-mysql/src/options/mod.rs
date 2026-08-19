@@ -5,6 +5,7 @@ mod parse;
 mod ssl_mode;
 
 use crate::{connection::LogSettings, net::tls::CertificateInput};
+use sqlx_core::net::TcpKeepalive;
 pub use ssl_mode::MySqlSslMode;
 
 /// Options and flags which can be used to configure a MySQL connection.
@@ -29,6 +30,7 @@ pub use ssl_mode::MySqlSslMode;
 /// | `ssl-ca` | `None` | Sets the name of a file containing a list of trusted SSL Certificate Authorities. |
 /// | `statement-cache-capacity` | `100` | The maximum number of prepared statements stored in the cache. Set to `0` to disable. |
 /// | `socket` | `None` | Path to the unix domain socket, which will be used instead of TCP if set. |
+/// | TCP keepalive | disabled | Configured explicitly with [`Self::tcp_keepalive`]. |
 ///
 /// # Example
 ///
@@ -80,6 +82,7 @@ pub struct MySqlConnectOptions {
     pub(crate) no_engine_substitution: bool,
     pub(crate) timezone: Option<String>,
     pub(crate) set_names: bool,
+    pub(crate) tcp_keepalive: Option<TcpKeepalive>,
 }
 
 impl Default for MySqlConnectOptions {
@@ -111,6 +114,7 @@ impl MySqlConnectOptions {
             no_engine_substitution: true,
             timezone: Some(String::from("+00:00")),
             set_names: true,
+            tcp_keepalive: None,
         }
     }
 
@@ -137,6 +141,32 @@ impl MySqlConnectOptions {
     /// By default set to `None`.
     pub fn socket(mut self, path: impl AsRef<Path>) -> Self {
         self.socket = Some(path.as_ref().to_path_buf());
+        self
+    }
+
+    /// Configures TCP keepalive for connections created with these options.
+    ///
+    /// Keepalive is disabled by default and must be enabled explicitly. Passing `None` disables
+    /// it again. This does not replace an application-level query timeout: keepalive detects a
+    /// dead TCP path, while a query timeout also bounds a live server that stops making progress.
+    ///
+    /// Ignored when connecting through a Unix domain socket.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use std::time::Duration;
+    /// # use sqlx_core::net::TcpKeepalive;
+    /// # use sqlx_mysql::MySqlConnectOptions;
+    /// let options = MySqlConnectOptions::new().tcp_keepalive(
+    ///     TcpKeepalive::new()
+    ///         .with_idle(Duration::from_secs(30))
+    ///         .with_interval(Duration::from_secs(10))
+    ///         .with_retries(3),
+    /// );
+    /// ```
+    pub fn tcp_keepalive(mut self, keepalive: impl Into<Option<TcpKeepalive>>) -> Self {
+        self.tcp_keepalive = keepalive.into();
         self
     }
 
@@ -446,6 +476,11 @@ impl MySqlConnectOptions {
     /// ```
     pub fn get_socket(&self) -> Option<&PathBuf> {
         self.socket.as_ref()
+    }
+
+    /// Returns the TCP keepalive configuration, or `None` when keepalive is disabled.
+    pub fn get_tcp_keepalive(&self) -> Option<&TcpKeepalive> {
+        self.tcp_keepalive.as_ref()
     }
 
     /// Get the current username.

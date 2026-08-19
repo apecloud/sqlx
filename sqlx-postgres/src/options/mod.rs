@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 pub use ssl_mode::PgSslMode;
 
 use crate::{connection::LogSettings, net::tls::CertificateInput};
+use sqlx_core::net::TcpKeepalive;
 
 mod connect;
 mod parse;
@@ -30,6 +31,7 @@ pub struct PgConnectOptions {
     pub(crate) log_settings: LogSettings,
     pub(crate) extra_float_digits: Option<Cow<'static, str>>,
     pub(crate) options: Option<String>,
+    pub(crate) tcp_keepalive: Option<TcpKeepalive>,
 }
 
 impl Default for PgConnectOptions {
@@ -90,6 +92,7 @@ impl PgConnectOptions {
             extra_float_digits: Some("2".into()),
             log_settings: Default::default(),
             options: var("PGOPTIONS").ok(),
+            tcp_keepalive: None,
         }
     }
 
@@ -149,6 +152,32 @@ impl PgConnectOptions {
     /// By default set to `None`.
     pub fn socket(mut self, path: impl AsRef<Path>) -> Self {
         self.socket = Some(path.as_ref().to_path_buf());
+        self
+    }
+
+    /// Configures TCP keepalive for connections created with these options.
+    ///
+    /// Keepalive is disabled by default and must be enabled explicitly. Passing `None` disables
+    /// it again. This does not replace an application-level query timeout: keepalive detects a
+    /// dead TCP path, while a query timeout also bounds a live server that stops making progress.
+    ///
+    /// Ignored when connecting through a Unix domain socket.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use std::time::Duration;
+    /// # use sqlx_core::net::TcpKeepalive;
+    /// # use sqlx_postgres::PgConnectOptions;
+    /// let options = PgConnectOptions::new().tcp_keepalive(
+    ///     TcpKeepalive::new()
+    ///         .with_idle(Duration::from_secs(30))
+    ///         .with_interval(Duration::from_secs(10))
+    ///         .with_retries(3),
+    /// );
+    /// ```
+    pub fn tcp_keepalive(mut self, keepalive: impl Into<Option<TcpKeepalive>>) -> Self {
+        self.tcp_keepalive = keepalive.into();
         self
     }
 
@@ -499,6 +528,11 @@ impl PgConnectOptions {
     /// ```
     pub fn get_socket(&self) -> Option<&PathBuf> {
         self.socket.as_ref()
+    }
+
+    /// Returns the TCP keepalive configuration, or `None` when keepalive is disabled.
+    pub fn get_tcp_keepalive(&self) -> Option<&TcpKeepalive> {
+        self.tcp_keepalive.as_ref()
     }
 
     /// Get the server's port.

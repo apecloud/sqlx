@@ -48,6 +48,10 @@ Instead, the name is linked to the method to set the value.
 | Parameter                                                    | Default                       |
 |--------------------------------------------------------------|-------------------------------|
 | [`statement-cache-capacity`][Self::statement_cache_capacity] | `100`                         |
+| [`keepalives`][Self::tcp_keepalive]                          | `0` (disabled)                |
+| `keepalives_idle`                                            | operating system default      |
+| `keepalives_interval`                                        | operating system default      |
+| `keepalives_count`                                           | operating system default      |
 
 # Example URLs
 ```text

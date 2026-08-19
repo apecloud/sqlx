@@ -1,11 +1,12 @@
 use anyhow::Context;
 use futures::TryStreamExt;
 use sqlx::mysql::{MySql, MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlRow};
-use sqlx::{Column, Connection, Executor, Row, Statement, TypeInfo};
+use sqlx::{Column, Connection, Executor, Row, Statement, TcpKeepalive, TypeInfo};
 use sqlx_core::connection::ConnectOptions;
 use sqlx_mysql::MySqlConnectOptions;
 use sqlx_test::{new, setup_if_needed};
 use std::env;
+use std::time::Duration;
 use url::Url;
 
 #[sqlx_macros::test]
@@ -14,6 +15,30 @@ async fn it_connects() -> anyhow::Result<()> {
 
     conn.ping().await?;
     conn.close().await?;
+
+    Ok(())
+}
+
+#[sqlx_macros::test]
+async fn it_connects_with_tcp_keepalive() -> anyhow::Result<()> {
+    setup_if_needed();
+
+    let options = env::var("DATABASE_URL")?
+        .parse::<MySqlConnectOptions>()?
+        .tcp_keepalive(
+            TcpKeepalive::new()
+                .with_idle(Duration::from_secs(30))
+                .with_interval(Duration::from_secs(10))
+                .with_retries(3),
+        );
+    let mut conn = MySqlConnection::connect_with(&options).await?;
+
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&mut conn)
+            .await?,
+        1
+    );
 
     Ok(())
 }

@@ -84,6 +84,9 @@ indexmap = "2.0"
 event-listener = "5.2.0"
 hashbrown = "0.15.0"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+socket2 = { version = "0.5.8", features = ["all"] }
+
 [dev-dependencies]
 sqlx = { workspace = true, features = ["postgres", "sqlite", "mysql", "migrate", "macros", "time", "uuid"] }
 tokio = { version = "1", features = ["rt"] }
